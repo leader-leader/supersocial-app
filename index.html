@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SuperSocial Pro</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#075e54">
+    <script src="https://cdn.pubnub.com/sdk/javascript/pubnub.7.2.2.min.js"></script>
+    <style>
+        :root { --p: #075e54; --s: #128c7e; --accent: #25d366; --bg: #e5ddd5; }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', sans-serif; }
+        body { background: #d1d7db; height: 100vh; display: flex; justify-content: center; overflow: hidden; }
+        #app { width: 100%; max-width: 450px; background: white; display: flex; flex-direction: column; position: relative; }
+        header { background: var(--p); color: white; padding: 15px; font-weight: bold; display: flex; justify-content: space-between; align-items: center; }
+        .tabs { background: var(--p); display: flex; color: rgba(255,255,255,0.6); font-weight: bold; font-size: 0.8rem; text-transform: uppercase; }
+        .tab { flex: 1; padding: 15px; text-align: center; cursor: pointer; border-bottom: 3px solid transparent; }
+        .tab.active { color: white; border-bottom: 3px solid white; }
+        .content { flex: 1; overflow-y: auto; background: white; display: none; }
+        .content.active { display: block; }
+        .list-item { padding: 15px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #eee; cursor: pointer; }
+        .avatar { width: 45px; height: 45px; background: var(--s); border-radius: 50%; color: white; display: flex; align-items: center; justify-content: center; font-weight: bold; position: relative; }
+        .dot { width: 12px; height: 12px; background: #25d366; border-radius: 50%; position: absolute; bottom: 0; right: 0; border: 2px solid white; }
+        #chat-window { position: absolute; inset: 0; background: var(--bg); z-index: 1000; display: none; flex-direction: column; }
+        #messages { flex: 1; padding: 15px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+        .msg { padding: 8px 12px; border-radius: 8px; max-width: 80%; font-size: 0.9rem; position: relative; }
+        .sent { background: #dcf8c6; align-self: flex-end; }
+        .recv { background: white; align-self: flex-start; }
+        .input-area { background: #f0f0f0; padding: 10px; display: flex; gap: 10px; align-items: center; }
+        input[type="text"] { flex: 1; padding: 12px; border-radius: 25px; border: 1px solid #ddd; outline: none; }
+        #login-screen { position: absolute; inset: 0; background: white; z-index: 2000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 15px; padding: 20px; }
+    </style>
+</head>
+<body>
+<div id="app">
+    <div id="login-screen">
+        <h2>SuperSocial Pro</h2>
+        <input type="text" id="uName" placeholder="Your Name">
+        <input type="text" id="rKey" placeholder="Secret Room Key">
+        <button onclick="connect()" style="background:var(--p); color:white; border:none; padding:12px 40px; border-radius:8px;">CONNECT</button>
+    </div>
+    <header><span>SuperSocial</span><span id="online-count" style="font-size:0.7rem">0 Online</span></header>
+    <div class="tabs"><div class="tab active" onclick="switchTab('chats')">Chats</div><div class="tab" onclick="switchTab('status')">Status</div></div>
+    <div id="chats" class="content active"><div id="online-list"></div></div>
+    <div id="status" class="content"><div id="status-list" style="padding:20px;">Statuses appear here...</div></div>
+    <div id="chat-window">
+        <header style="background: var(--s)"><span onclick="closeChat()">⬅</span><span id="target-name">Friend</span><span>📞</span></header>
+        <div id="messages"></div>
+        <div class="input-area">
+            <input type="text" id="mInput" placeholder="Message" onkeypress="if(event.key==='Enter') send()">
+            <button onclick="send()">➡️</button>
+        </div>
+    </div>
+</div>
+<script>
+    if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js'); }
+    let pubnub, myName, myKey, activeRoom = "lobby", others = new Set();
+    function connect() {
+        myName = document.getElementById('uName').value.trim();
+        myKey = document.getElementById('rKey').value.trim();
+        if(!myName || !myKey) return alert("Fill all fields!");
+        document.getElementById('login-screen').style.display = 'none';
+        pubnub = new PubNub({ publishKey: 'demo', subscribeKey: 'demo', userId: myName, cipherKey: myKey });
+        pubnub.addListener({
+            message: (m) => { if(m.channel === activeRoom) renderMsg(m.message); },
+            presence: (p) => {
+                if(p.action === 'join') others.add(p.uuid);
+                if(p.action === 'leave' || p.action === 'timeout') others.delete(p.uuid);
+                refreshList();
+            }
+        });
+        pubnub.subscribe({ channels: ['lobby'], withPresence: true });
+        pubnub.hereNow({ channels: ['lobby'] }, (s, r) => {
+            r.channels.lobby.occupants.forEach(u => others.add(u.uuid));
+            refreshList();
+        });
+    }
+    function refreshList() {
+        const listDiv = document.getElementById('online-list');
+        const filtered = Array.from(others).filter(u => u !== myName);
+        document.getElementById('online-count').innerText = `${filtered.length} Online`;
+        listDiv.innerHTML = filtered.length ? "" : "<p style='padding:20px; color:#888'>Waiting for friends...</p>";
+        filtered.forEach(user => {
+            listDiv.innerHTML += `<div class="list-item" onclick="openChat('${user}')"><div class="avatar">${user[0].toUpperCase()}<div class="dot"></div></div><div><strong>${user}</strong><br><small style="color:green">Online</small></div></div>`;
+        });
+    }
+    function openChat(name) {
+        activeRoom = [myName, name].sort().join("_");
+        document.getElementById('target-name').innerText = name;
+        document.getElementById('chat-window').style.display = 'flex';
+        document.getElementById('messages').innerHTML = "";
+        pubnub.subscribe({ channels: [activeRoom] });
+        pubnub.history({ channel: activeRoom, count: 10 }, (s, r) => { if(r.messages) r.messages.forEach(m => renderMsg(m.entry)); });
+    }
+    function closeChat() { document.getElementById('chat-window').style.display = 'none'; }
+    function send() {
+        const i = document.getElementById('mInput');
+        pubnub.publish({ channel: activeRoom, message: { u: myName, t: i.value } });
+        i.value = '';
+    }
+    function renderMsg(data) {
+        const div = document.createElement('div');
+        div.className = `msg ${data.u === myName ? 'sent' : 'recv'}`;
+        div.innerHTML = `<b>${data.u}</b><br>${data.t}`;
+        document.getElementById('messages').appendChild(div);
+        document.getElementById('messages').scrollTop = document.getElementById('messages').scrollHeight;
+    }
+    function switchTab(t) {
+        document.querySelectorAll('.content').forEach(c => c.classList.remove('active'));
+        document.querySelectorAll('.tab').forEach(tb => tb.classList.remove('active'));
+        document.getElementById(t).classList.add('active');
+        event.currentTarget.classList.add('active');
+    }
+</script>
+</body>
+</html>
